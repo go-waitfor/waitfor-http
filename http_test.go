@@ -3,181 +3,89 @@ package http_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
+	"strconv"
 	"testing"
-	"time"
 
 	"github.com/jarcoal/httpmock"
-	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
-	"github.com/go-waitfor/waitfor"
-	"github.com/go-waitfor/waitfor-http"
+	waithttp "github.com/go-waitfor/waitfor-http/v2"
+	"github.com/go-waitfor/waitfor/v2"
 )
 
 func TestUse(t *testing.T) {
 	httpmock.Activate()
 	defer httpmock.DeactivateAndReset()
 
-	uStr := "http://api.test.com/"
+	runner, err := waitfor.New(waithttp.Use())
+	require.NoError(t, err)
+	require.Equal(t, []string{"http", "https"}, runner.Resources().List())
 
-	httpmock.RegisterResponder("GET", uStr,
-		httpmock.NewStringResponder(200, `OK`))
+	endpoints := []string{"http://api.test/", "https://api.test/"}
+	for _, endpoint := range endpoints {
+		httpmock.RegisterResponder(http.MethodGet, endpoint, httpmock.NewStringResponder(http.StatusOK, "OK"))
+	}
 
-	w := waitfor.New(http.Use())
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	err := w.Test(ctx, []string{uStr})
-
-	assert.NoError(t, err)
+	require.NoError(t, runner.Test(t.Context(), endpoints, waitfor.WithAttempts(1)))
 }
 
-func TestHTTP(t *testing.T) {
+func TestNewNilURL(t *testing.T) {
+	resource, err := waithttp.New(nil)
+	require.Nil(t, resource)
+	require.ErrorIs(t, err, waitfor.ErrInvalidArgument)
+}
+
+func TestHTTPStatus(t *testing.T) {
+	for _, code := range []int{200, 301, 399, 400, 404, 500} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			httpmock.Activate()
+			defer httpmock.DeactivateAndReset()
+
+			u := &url.URL{Scheme: "https", Host: "api.test", Path: "/health"}
+			httpmock.RegisterResponder(http.MethodGet, u.String(), httpmock.NewStringResponder(code, ""))
+			resource, err := waithttp.New(u)
+			require.NoError(t, err)
+
+			err = resource.Test(t.Context())
+			if code < http.StatusBadRequest {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, http.StatusText(code))
+			}
+		})
+	}
+}
+
+func TestNetworkError(t *testing.T) {
 	httpmock.Activate()
 	defer httpmock.DeactivateAndReset()
 
-	uStr := "http://api.test.com/"
+	endpoint := "http://unreachable.test/"
+	failure := errors.New("network error")
+	httpmock.RegisterResponder(http.MethodGet, endpoint, httpmock.NewErrorResponder(failure))
 
-	httpmock.RegisterResponder("GET", uStr,
-		httpmock.NewStringResponder(200, `OK`))
-
-	u, err := url.Parse(uStr)
-
-	assert.NoError(t, err)
-
-	r, err := http.New(u)
-
-	assert.NoError(t, err)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	err = r.Test(ctx)
-
-	assert.NoError(t, err)
+	runner, err := waitfor.New(waithttp.Use())
+	require.NoError(t, err)
+	err = runner.Test(t.Context(), []string{endpoint}, waitfor.WithAttempts(1))
+	require.ErrorIs(t, err, waitfor.ErrWait)
+	require.ErrorIs(t, err, failure)
 }
 
-func TestHTTP_Failed(t *testing.T) {
+func TestRequestCancellation(t *testing.T) {
 	httpmock.Activate()
 	defer httpmock.DeactivateAndReset()
 
-	uStr := "http://foobar"
+	u := &url.URL{Scheme: "http", Host: "api.test", Path: "/"}
+	resource, err := waithttp.New(u)
+	require.NoError(t, err)
 
-	httpmock.RegisterResponder("GET", uStr,
-		httpmock.NewStringResponder(404, ``))
-
-	u, err := url.Parse(uStr)
-
-	assert.NoError(t, err)
-
-	r, err := http.New(u)
-
-	assert.NoError(t, err)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-
-	err = r.Test(ctx)
-
-	assert.Error(t, err)
-}
-
-func TestHTTPS(t *testing.T) {
-	httpmock.Activate()
-	defer httpmock.DeactivateAndReset()
-
-	uStr := "https://api.test.com/"
-
-	httpmock.RegisterResponder("GET", uStr,
-		httpmock.NewStringResponder(200, `OK`))
-
-	u, err := url.Parse(uStr)
-
-	assert.NoError(t, err)
-
-	r, err := http.New(u)
-
-	assert.NoError(t, err)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	err = r.Test(ctx)
-
-	assert.NoError(t, err)
-}
-
-func TestNew_NilURL(t *testing.T) {
-	_, err := http.New(nil)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "url")
-}
-
-func TestHTTP_NetworkError(t *testing.T) {
-	httpmock.Activate()
-	defer httpmock.DeactivateAndReset()
-
-	uStr := "http://unreachable.test.com/"
-
-	// Register a responder that returns a connection error
-	httpmock.RegisterResponder("GET", uStr,
-		httpmock.NewErrorResponder(errors.New("network error")))
-
-	u, err := url.Parse(uStr)
-	assert.NoError(t, err)
-
-	r, err := http.New(u)
-	assert.NoError(t, err)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	err = r.Test(ctx)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "network error")
-}
-
-func TestHTTP_InternalServerError(t *testing.T) {
-	httpmock.Activate()
-	defer httpmock.DeactivateAndReset()
-
-	uStr := "http://api.test.com/"
-
-	httpmock.RegisterResponder("GET", uStr,
-		httpmock.NewStringResponder(500, `Internal Server Error`))
-
-	u, err := url.Parse(uStr)
-	assert.NoError(t, err)
-
-	r, err := http.New(u)
-	assert.NoError(t, err)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	err = r.Test(ctx)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "500")
-}
-
-func TestHTTP_RedirectStatusCode(t *testing.T) {
-	httpmock.Activate()
-	defer httpmock.DeactivateAndReset()
-
-	uStr := "http://api.test.com/"
-
-	httpmock.RegisterResponder("GET", uStr,
-		httpmock.NewStringResponder(301, `Moved Permanently`))
-
-	u, err := url.Parse(uStr)
-	assert.NoError(t, err)
-
-	r, err := http.New(u)
-	assert.NoError(t, err)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	err = r.Test(ctx)
-	assert.NoError(t, err) // 3xx status codes should be considered successful
+	httpmock.RegisterResponder(http.MethodGet, u.String(), func(req *http.Request) (*http.Response, error) {
+		cancel()
+		return nil, req.Context().Err()
+	})
+	require.ErrorIs(t, resource.Test(ctx), context.Canceled)
 }

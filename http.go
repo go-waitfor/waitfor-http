@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/go-waitfor/waitfor"
+	"github.com/go-waitfor/waitfor/v2"
 )
 
 const Scheme = "http"
